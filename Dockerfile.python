@@ -1,14 +1,61 @@
 ARG BASE_IMAGE="docker.io/astropatty/mpich:mpich-4.1.2"
-FROM ${BASE_IMAGE}
+
+# ── Build stage ──────────────────────────────────────────────────────────────
+FROM ${BASE_IMAGE} AS build
 
 ARG PYTHON_VERSION="3.13"
 
-ADD https://astral.sh/uv/install.sh /uv-installer.sh
-RUN UV_INSTALL_DIR=/usr/local/bin sh /uv-installer.sh && rm /uv-installer.sh
-RUN uv venv --python ${PYTHON_VERSION} /opt/venv
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python \
+    UV_CACHE_DIR=/tmp/uv-cache \
+    VIRTUAL_ENV=/opt/venv \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH"
 
-ENV VIRTUAL_ENV=/opt/venv
-ENV UV_PROJECT_ENVIRONMENT=/opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        curl \
+    && rm -rf /var/lib/apt/lists/*
 
-RUN MPICC=/mpich/install/bin/mpicc uv pip install mpi4py
+ADD https://astral.sh/uv/install.sh /tmp/uv-installer.sh
+# Headless HPC image: drop GUI/installer/docs baggage from the managed
+# Python. Package management is handled by uv (see README).
+RUN UV_INSTALL_DIR=/opt/uv-bin sh /tmp/uv-installer.sh \
+    && rm -f /tmp/uv-installer.sh \
+    && /opt/uv-bin/uv python install "${PYTHON_VERSION}" --no-bin \
+    && /opt/uv-bin/uv venv --python "${PYTHON_VERSION}" /opt/venv \
+    && rm -rf /tmp/uv-cache /root/.local/bin \
+    && rm -rf /opt/uv/python/*/share/terminfo \
+              /opt/uv/python/*/share/man \
+              /opt/uv/python/*/lib/python3.*/idlelib \
+              /opt/uv/python/*/lib/python3.*/tkinter \
+              /opt/uv/python/*/lib/python3.*/turtledemo \
+              /opt/uv/python/*/lib/python3.*/ensurepip \
+              /opt/uv/python/*/lib/python3.*/site-packages/pip \
+              /opt/uv/python/*/lib/python3.*/site-packages/pip-*.dist-info \
+              /opt/uv/python/*/lib/python3.*/lib-dynload/_tkinter*.so \
+              /opt/uv/python/*/lib/libtcl* \
+              /opt/uv/python/*/lib/libtk* \
+              /opt/uv/python/*/lib/tcl* \
+              /opt/uv/python/*/lib/tk* \
+              /opt/uv/python/*/lib/itcl* \
+              /opt/uv/python/*/lib/thread* \
+              /opt/uv/python/*/bin/idle* \
+              /opt/uv/python/*/bin/pip*
+
+# mpi4py publishes no wheels; build it against the MPICH in the base image.
+RUN MPICC=/mpich/install/bin/mpicc /opt/uv-bin/uv pip install --no-cache mpi4py \
+    && find /opt/venv -type d -name '__pycache__' -prune -exec rm -rf {} +
+
+# ── Runtime stage ────────────────────────────────────────────────────────────
+FROM ${BASE_IMAGE}
+
+COPY --from=build /opt/uv-bin/uv /usr/local/bin/uv
+COPY --from=build /opt/uv/python /opt/uv/python
+COPY --from=build /opt/venv /opt/venv
+
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python \
+    VIRTUAL_ENV=/opt/venv \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH"

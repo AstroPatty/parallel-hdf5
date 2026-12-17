@@ -1,6 +1,6 @@
 #!/bin/bash
 
-MPICH_MAKE_OPTIONS="-j 4" # Assuming 4 cores, adjust if needed
+MPICH_MAKE_OPTIONS="-j $(nproc)" # Build with all available cores
 
 # Exit on error
 set -e
@@ -20,9 +20,10 @@ echo "--- Configuring MPICH ---"
 	    --disable-wrapper-rpath \
             --disable-fortran \
 	    --enable-shared \
+	    --disable-static \
 	    --enable-threads=multiple \
             CFLAGS='-O3' \
-            CXXFLAGS='-O3' # Added CFLAGS/CXXFLAGS here too for consistency
+            CXXFLAGS='-O3'
 
 echo "--- Building MPICH ---"
 make ${MPICH_MAKE_OPTIONS}

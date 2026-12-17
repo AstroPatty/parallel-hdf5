@@ -48,6 +48,18 @@ use
 
 `uv pip install numpy`
 
+### Build tools
+
+These images are runtime-focused and do not include a C/C++ compiler. If you
+need to compile MPI applications or build Python packages from source in a
+derived image, install a toolchain first, e.g.
+
+```dockerfile
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+```
+
 ### Binding to Host MPI
 
 These images are primarily designed to be used on HPC systems where MPI communication will be done via the host MPI interface. This requires binding the system MPI libraries into the container at runtime. These containers have been tested on Perlmutter at NERSC and on Polaris at the ALCF. The former uses `podman-hpc`, while the latter uses `apptainer`

@@ -1,28 +1,63 @@
 ARG BASE_IMAGE="docker.io/astropatty/mpi4py:mpich-4.1.2-py3.13"
-FROM ${BASE_IMAGE}
+
+# ── Build stage ──────────────────────────────────────────────────────────────
+FROM ${BASE_IMAGE} AS build
 
 ARG HDF5_VERSION="2.1.1"
 ARG HDF5_URL="https://github.com/HDFGroup/hdf5/archive/refs/tags/2.1.1.tar.gz"
+ARG PYTHON_VERSION="3.13"
 
-RUN apt-get update && apt-get -y install cmake wget zlib1g-dev
+ENV UV_PYTHON_INSTALL_DIR=/opt/uv/python \
+    UV_CACHE_DIR=/tmp/uv-cache
 
-WORKDIR /install
-RUN wget -O hdf5.tar.gz ${HDF5_URL} \
-    && tar -xvzf hdf5.tar.gz \
-    && mv hdf5-${HDF5_VERSION} hdf5
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        build-essential \
+        ca-certificates \
+        cmake \
+        wget \
+        zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /install/hdf5
-RUN cmake -B build \
-      -DCMAKE_INSTALL_PREFIX=/usr/local \
-      -DHDF5_ENABLE_PARALLEL=ON \
-      -DBUILD_SHARED_LIBS=ON \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_C_COMPILER=/mpich/install/bin/mpicc \
-    && cmake --build build -j4 \
-    && cmake --install build
+# Build and install parallel HDF5 into a scratch prefix.
+RUN mkdir -p /tmp/hdf5-src \
+    && wget -qO /tmp/hdf5.tar.gz "${HDF5_URL}" \
+    && tar -xzf /tmp/hdf5.tar.gz -C /tmp/hdf5-src \
+    && cmake -S /tmp/hdf5-src/hdf5-${HDF5_VERSION} -B /tmp/hdf5-build \
+        -DCMAKE_INSTALL_PREFIX=/opt/hdf5 \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=/mpich/install/bin/mpicc \
+        -DHDF5_ENABLE_PARALLEL=ON \
+        -DHDF5_BUILD_FORTRAN=OFF \
+        -DHDF5_BUILD_CPP_LIB=OFF \
+        -DBUILD_SHARED_LIBS=ON \
+        -DBUILD_STATIC_LIBS=OFF \
+        -DBUILD_TESTING=OFF \
+    && cmake --build /tmp/hdf5-build -j"$(nproc)" \
+    && cmake --install /tmp/hdf5-build \
+    && rm -rf /tmp/hdf5-src /tmp/hdf5-build /tmp/hdf5.tar.gz \
+    && rm -f /opt/hdf5/lib/libhdf5_tools* \
+    && { find /opt/hdf5/lib -type f -name '*.so.*' -exec strip --strip-unneeded {} + 2>/dev/null || true; }
 
-WORKDIR /app
-RUN rm -rf /install
+# Build h5py in a scratch venv so only the new packages are copied out.
+RUN uv venv --python "${PYTHON_VERSION}" /tmp/h5py-venv \
+    && CC=/mpich/install/bin/mpicc \
+       MPICC=/mpich/install/bin/mpicc \
+       HDF5_MPI=ON \
+       HDF5_DIR=/opt/hdf5 \
+       uv pip install --no-cache --python /tmp/h5py-venv/bin/python --no-binary=h5py h5py \
+    && rm -rf /tmp/uv-cache \
+    && find /tmp/h5py-venv -type d -name '__pycache__' -prune -exec rm -rf {} +
 
-RUN CC=/mpich/install/bin/mpicc HDF5_MPI="ON" HDF5_DIR="/usr/local" \
-    uv pip install --no-binary=h5py h5py
+# ── Runtime stage ────────────────────────────────────────────────────────────
+FROM ${BASE_IMAGE}
+
+ARG PYTHON_VERSION="3.13"
+
+# Only the shared libraries are needed at runtime. Copying the directory
+# preserves the SONAME symlinks instead of duplicating the library files.
+COPY --from=build /opt/hdf5/lib /opt/hdf5/lib
+COPY --from=build /tmp/h5py-venv/lib/python${PYTHON_VERSION}/site-packages/ \
+              /opt/venv/lib/python${PYTHON_VERSION}/site-packages/
+
+ENV LD_LIBRARY_PATH="/opt/hdf5/lib:/mpich/install/lib"
